@@ -13,9 +13,9 @@ SERVICE_PATH="/etc/systemd/system/$SERVICE_NAME"
 CONFIG_PATH="$INSTALL_DIR/$CONFIG_NAME"
 
 # GitHub Settings
-GITHUB_REPO_URL="https://github.com/OpenZotacZone/Zotac-Zone-Dial-Drivers"
+GITHUB_REPO_URL="https://github.com/lifespank/Zotac-Zone-Dial-Drivers"
 # We need the RAW url to download the file. Assuming 'main' branch.
-GITHUB_RAW_URL="https://raw.githubusercontent.com/OpenZotacZone/Zotac-Zone-Dial-Drivers/main/zone_dial_drivers.py"
+GITHUB_RAW_URL="https://raw.githubusercontent.com/lifespank/Zotac-Zone-Dial-Drivers/refs/heads/main/zone_dial_drivers.py"
 
 # Colors
 GREEN='\033[0;32m'

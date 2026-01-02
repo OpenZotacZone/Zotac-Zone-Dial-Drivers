@@ -170,12 +170,6 @@ def main():
     left_action = ACTIONS.get(config.get("left_dial", "volume"), ACTIONS["volume"])
     right_action = ACTIONS.get(config.get("right_dial", "brightness"), ACTIONS["brightness"])
 
-    dev_path = find_zotac_device()
-    if not dev_path:
-        print("Error: Zotac device not found.")
-        sys.exit(1)
-    print(f"Input device: {dev_path}")
-
     # 2. Create Virtual Device (UInput)
     needed_keys = []
     needed_rels = []
@@ -194,58 +188,124 @@ def main():
         print(f"UInput Error: {err}. (Did you run with sudo?)")
         sys.exit(1)
 
+    def open_device():
+        """(Re)discover and open the Zotac hidraw device, return (file, poller)."""
+        while True:
+            dev_path = find_zotac_device()
+            if dev_path:
+                try:
+                    f = open(dev_path, "rb", buffering=0)
+                    poller = select.poll()
+                    poller.register(f.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
+                    print(f"Input device: {dev_path}")
+                    return f, poller
+                except Exception as err:
+                    print(f"Failed to open {dev_path}: {err}")
+            time.sleep(1)
+
+    f = None
+    poller = None
+
     # 3. Main Loop
     try:
-        f = open(dev_path, "rb", buffering=0)
-        fd = f.fileno()
-        poller = select.poll()
-        poller.register(fd, select.POLLIN)
-
+        f, poller = open_device()
         print("Driver running...")
 
         while True:
-            if poller.poll(1000):
+            events = poller.poll(1000)
+            if not events:
+                continue
+
+            # If device went away (common after suspend/resume), reopen.
+            if any(ev & (select.POLLHUP | select.POLLERR) for _, ev in events):
                 try:
-                    data = f.read(64)
-                except: continue
+                    poller.unregister(f.fileno())
+                except Exception:
+                    pass
+                try:
+                    f.close()
+                except Exception:
+                    pass
+                f, poller = open_device()
+                continue
 
-                if data and len(data) >= 4:
-                    if data[0] != DIAL_REPORT_ID: continue
+            try:
+                data = f.read(64)
+            except Exception as err:
+                # Read failed -> reopen
+                print(f"Read error, reopening device: {err}")
+                try:
+                    poller.unregister(f.fileno())
+                except Exception:
+                    pass
+                try:
+                    f.close()
+                except Exception:
+                    pass
+                f, poller = open_device()
+                continue
 
-                    trigger = data[3]
-                    if trigger == 0x00: continue
+            # EOF -> device likely disappeared -> reopen
+            if not data:
+                try:
+                    poller.unregister(f.fileno())
+                except Exception:
+                    pass
+                try:
+                    f.close()
+                except Exception:
+                    pass
+                f, poller = open_device()
+                continue
 
-                    target = None
-                    direction = None
+            # --- PARSE AND HANDLE ACTIONS ---
+            if data and len(data) >= 4:
+                if data[0] != DIAL_REPORT_ID:
+                    continue
+                trigger = data[3]
+                if trigger == 0x00:
+                    continue
 
-                    if trigger == 0x10: target, direction = left_action, "down"
-                    elif trigger == 0x08: target, direction = left_action, "up"
-                    elif trigger == 0x02: target, direction = right_action, "down"
-                    elif trigger == 0x01: target, direction = right_action, "up"
+                target = None
+                direction = None
 
-                    if target and direction:
-                        # Handle Key Press
-                        if target["type"] == "key":
-                            k = target[direction]
-                            ui.write(e.EV_KEY, k, 1)
-                            ui.write(e.EV_KEY, k, 0)
-                            ui.syn()
+                if trigger == 0x10: target, direction = left_action, "down"
+                elif trigger == 0x08: target, direction = left_action, "up"
+                elif trigger == 0x02: target, direction = right_action, "down"
+                elif trigger == 0x01: target, direction = right_action, "up"
 
-                        # Handle Mouse Scroll
-                        elif target["type"] == "rel":
-                            ui.write(e.EV_REL, target["axis"], target[direction])
-                            ui.syn()
+                if target and direction:
+                    # Handle Key Press
+                    if target["type"] == "key":
+                        k = target[direction]
+                        ui.write(e.EV_KEY, k, 1)
+                        ui.write(e.EV_KEY, k, 0)
+                        ui.syn()
 
-                        # Handle Direct Backlight (Bypassing Gamescope)
-                        elif target["type"] == "backlight":
-                            if backlight_path:
-                                change_hardware_brightness(backlight_path, direction, target["step"])
+                    # Handle Mouse Scroll
+                    elif target["type"] == "rel":
+                        ui.write(e.EV_REL, target["axis"], target[direction])
+                        ui.syn()
 
-    except KeyboardInterrupt: pass
+                    # Handle Direct Backlight (Bypassing Gamescope)
+                    elif target["type"] == "backlight":
+                        if backlight_path:
+                            change_hardware_brightness(backlight_path, direction, target["step"])
+
+    except KeyboardInterrupt:
+        pass
     finally:
         ui.close()
-        try: f.close()
-        except: pass
+        try:
+            if poller and f:
+                poller.unregister(f.fileno())
+        except Exception:
+            pass
+        try:
+            if f:
+                f.close()
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     main()
